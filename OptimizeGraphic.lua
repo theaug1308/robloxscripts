@@ -5,7 +5,7 @@ local CONFIG = {
     RUNTIME        = true,
     DISABLE_3D     = false,
     MUTE_AUDIO     = true,
-    FPS_CAP        = 10,
+    FPS_CAP        = 7,
     DEBUG          = true,
 }
 
