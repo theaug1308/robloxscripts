@@ -1,14 +1,33 @@
-local URL       = _G.ConfigLink
-local HOOK      = _G.WebhookLink
+--[[ theaug_config.lua - Atlas (BSS) config loader
+     _G.ConfigLink  : raw JSON config URL
+     _G.WebhookLink : Discord webhook (or any endpoint) that receives the config every hour
+
+     Both are optional: set them BEFORE loadstring to override the defaults,
+     or leave them unset and the defaults below are used:
+         _G.ConfigLink  = "https://raw.githubusercontent.com/.../atlas_redfarm.json"
+         _G.WebhookLink = "https://discord.com/api/webhooks/.../..."
+         loadstring(game:HttpGet(".../atlasConfig.lua"))()
+
+     Discord webhook -> the config is uploaded as a .json file attachment.
+     Other endpoint  -> JSON body {event, configLink, hash, bytes, config, ...}
+]]
+
+local URL  = _G.ConfigLink  or "https://raw.githubusercontent.com/theaug1308/robloxscripts/refs/heads/main/atlas_redfarm.json"
+local HOOK = _G.WebhookLink or "https://discord.com/api/webhooks/000000000000000000/PLACEHOLDER"
+
 local HttpService = game:GetService("HttpService")
+
 -- for each entry: read the schema from `base`, write the merged config to `out`
 local FILES = {
     { base = "atlas/default.json",  out = "atlas/theaug.json"  },
     { base = "atlas1/default.json", out = "atlas1/theaug.json" },
 }
+
 ----------------------------------------------------------------- helpers
+
 local function logf(s, ...) print("[theaug] " .. string.format(s, ...)) end
 local function warnf(s, ...) warn("[theaug] " .. string.format(s, ...)) end
+
 local function req(opts)
     local r = (syn and syn.request) or (http and http.request) or http_request or request
     if not r then return nil, "executor does not support request" end
@@ -16,6 +35,7 @@ local function req(opts)
     if not ok then return nil, tostring(res) end
     return res, res and (res.StatusCode or res.Status)
 end
+
 local function httpGet(url)
     local bust = url .. (url:find("?", 1, true) and "&" or "?") .. "t=" .. os.time()
     local ok, body = pcall(function() return game:HttpGet(bust) end)
@@ -24,29 +44,38 @@ local function httpGet(url)
     if res and type(res.Body) == "string" and #res.Body > 0 then return res.Body end
     return nil
 end
-local function httpPost(payload)
-    local res, code = req({
-        Url = HOOK,
-        Method = "POST",
-        Headers = { ["Content-Type"] = "application/json" },
-        Body = HttpService:JSONEncode(payload),
-    })
-    return res ~= nil and (not code or tonumber(code) < 400)
+
+-- POST a pre-built body (used for multipart file uploads)
+local function httpPostRaw(body, headers)
+    local res, code = req({ Url = HOOK, Method = "POST", Headers = headers, Body = body })
+    if not res then return false end
+    return not code or tonumber(code) < 400
 end
+
+-- POST JSON
+local function httpPost(payload)
+    return httpPostRaw(HttpService:JSONEncode(payload), {
+        ["Content-Type"] = "application/json",
+    })
+end
+
 local function read(p)
     local ok, d = pcall(readfile, p)
     if ok and type(d) == "string" then return d end
     ok, d = pcall(readfile, "workspace/" .. p)
     return ok and type(d) == "string" and d or nil
 end
+
 local function write(p, s)
     if pcall(writefile, p, s) then return true end
     return (pcall(writefile, "workspace/" .. p, s))
 end
+
 local function decode(s)
     local ok, v = pcall(function() return HttpService:JSONDecode(s) end)
     return ok and type(v) == "table" and v or nil
 end
+
 -- "empty" -> safe to seed
 local function blank(s)
     if type(s) ~= "string" then return true end
@@ -55,10 +84,12 @@ local function blank(s)
     local v = decode(s)
     return v ~= nil and next(v) == nil
 end
+
 local function kind(v)
     if type(v) ~= "table" then return type(v) end
     return #v > 0 and "array" or "dict"
 end
+
 -- merge following the exact key tree of `base` (keeps schema, drops unknown keys)
 local function merge(base, over)
     if type(base) ~= "table" then
@@ -68,6 +99,7 @@ local function merge(base, over)
     end
     if type(over) ~= "table" then return type(over) == "boolean" and over or base end
     if kind(base) ~= kind(over) then return base end
+
     if kind(base) == "array" then
         for i = 1, #base do
             if over[i] ~= nil then base[i] = merge(base[i], over[i]) end
@@ -79,22 +111,36 @@ local function merge(base, over)
     end
     return base
 end
+
 local function hash(s)
     local h = 5381
     for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
     return string.format("%08x", h)
 end
+
+local function fileName()
+    local name = URL:match("([^/]+)$") or "config.json"
+    name = name:gsub("^%s+", ""):gsub("%s+$", "")
+    if not name:lower():find("%.json$") then name = name .. ".json" end
+    return name
+end
+
 ----------------------------------------------------------------- seed
+
 local function seed()
     if URL:find("USER/REPO", 1, true) then
         warnf("_G.ConfigLink is still a placeholder, nothing seeded.")
         return
     end
+
     local raw = httpGet(URL)
     if not raw then return warnf("Failed to download config: %s", URL) end
+
     local incoming = decode(raw)
     if not incoming then return warnf("Config at the URL is not valid JSON") end
+
     logf("Source config: %d bytes, hash %s", #raw, hash(raw))
+
     for _, f in ipairs(FILES) do
         local cur = read(f.out)
         if cur and not blank(cur) then
@@ -114,25 +160,69 @@ local function seed()
         end
     end
 end
------------------------------------------------------------------ hourly webhook
+
+----------------------------------------------------------------- webhook: upload the config file
+
+-- Discord multipart/form-data upload (payload_json + files[0])
+local function uploadFile(body, tag)
+    local name = fileName()
+    local boundary = "----AtlasCfg" .. tostring(os.time()) .. tostring(math.random(100000, 999999))
+
+    local payload = HttpService:JSONEncode({
+        content = string.format("**Atlas config** - `%s` | %d bytes | %s",
+            tag, #body, os.date("!%Y-%m-%d %H:%M:%SZ")),
+        attachments = { { id = 0, filename = name } },
+    })
+
+    local raw = table.concat({
+        "--" .. boundary,
+        'Content-Disposition: form-data; name="payload_json"',
+        "Content-Type: application/json",
+        "",
+        payload,
+        "--" .. boundary,
+        'Content-Disposition: form-data; name="files[0]"; filename="' .. name .. '"',
+        "Content-Type: application/json",
+        "",
+        body,
+        "--" .. boundary .. "--",
+        "",
+    }, "\r\n")
+
+    return httpPostRaw(raw, {
+        ["Content-Type"] = "multipart/form-data; boundary=" .. boundary,
+        ["Content-Length"] = tostring(#raw),
+    }), name
+end
+
 local function postUpdate()
     local body = httpGet(URL)
     if not body then return end
-    local h, stamp = hash(body), os.date("!%Y-%m-%d %H:%M:%SZ")
+
+    local h = hash(body)
     local ok
+
     if HOOK:find("discord", 1, true) then
-        ok = httpPost({
-            content = string.format("**Atlas config** - `%s`\n%s\n%d bytes | %s", h, URL, #body, stamp),
-        })
+        ok = uploadFile(body, h)
+        if not ok then
+            warnf("File upload failed, sending the link instead")
+            ok = httpPost({
+                content = string.format("**Atlas config** - `%s`\n%s\n%d bytes", h, URL, #body),
+            })
+        end
     else
         ok = httpPost({
             event = "config_update", configLink = URL, hash = h,
-            bytes = #body, timestamp = os.time(), iso = stamp, config = body,
+            bytes = #body, timestamp = os.time(),
+            iso = os.date("!%Y-%m-%dT%H:%M:%SZ"), config = body,
         })
     end
+
     if not ok then warnf("Failed to send webhook") end
 end
+
 seed()
+
 if URL:find("USER/REPO", 1, true) or HOOK:find("PLACEHOLDER", 1, true) then
     warnf("_G.ConfigLink / _G.WebhookLink not set -> skipping the hourly update.")
 else
