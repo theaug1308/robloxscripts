@@ -1,11 +1,13 @@
 --[[ theaug_config.lua - Atlas (BSS) config loader
      _G.ConfigLink  : raw JSON config URL
      _G.WebhookLink : Discord webhook (or any endpoint) that receives the config every hour
+     _G.ConfigName  : config file name, default "theaug" (no .json needed)
 
-     Both are optional: set them BEFORE loadstring to override the defaults,
+     All are optional: set them BEFORE loadstring to override the defaults,
      or leave them unset and the defaults below are used:
          _G.ConfigLink  = "https://raw.githubusercontent.com/.../atlas_redfarm.json"
          _G.WebhookLink = "https://discord.com/api/webhooks/.../..."
+         _G.ConfigName  = "theaug"
          loadstring(game:HttpGet(".../atlasConfig.lua"))()
 
      Discord webhook -> the config is uploaded as a .json file attachment.
@@ -17,10 +19,15 @@ local HOOK = _G.WebhookLink or "https://discord.com/api/webhooks/000000000000000
 
 local HttpService = game:GetService("HttpService")
 
+-- config file name: local atlas/<NAME>.json, atlas1/<NAME>.json and the attachment
+local NAME = tostring(_G.ConfigName or "theaug")
+NAME = NAME:gsub("%.json$", ""):gsub("[/\\]", "")
+if NAME == "" then NAME = "theaug" end
+
 -- for each entry: read the schema from `base`, write the merged config to `out`
 local FILES = {
-    { base = "atlas/default.json",  out = "atlas/theaug.json"  },
-    { base = "atlas1/default.json", out = "atlas1/theaug.json" },
+    { base = "atlas/default.json",  out = "atlas/"  .. NAME .. ".json" },
+    { base = "atlas1/default.json", out = "atlas1/" .. NAME .. ".json" },
 }
 
 ----------------------------------------------------------------- helpers
@@ -119,10 +126,7 @@ local function hash(s)
 end
 
 local function fileName()
-    local name = URL:match("([^/]+)$") or "config.json"
-    name = name:gsub("^%s+", ""):gsub("%s+$", "")
-    if not name:lower():find("%.json$") then name = name .. ".json" end
-    return name
+    return NAME .. ".json"
 end
 
 ----------------------------------------------------------------- seed
