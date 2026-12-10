@@ -119,10 +119,18 @@ local function merge(base, over)
     return base
 end
 
+local HEX = "0123456789abcdef"
+
 local function hash(s)
     local h = 5381
     for i = 1, #s do h = (h * 33 + s:byte(i)) % 4294967296 end
-    return string.format("%08x", h)
+    local out = {}
+    for i = 1, 8 do
+        local d = h % 16
+        out[i] = HEX:sub(d + 1, d + 1)
+        h = (h - d) / 16
+    end
+    return table.concat(out):reverse()
 end
 
 local function fileName()
@@ -167,14 +175,23 @@ end
 
 ----------------------------------------------------------------- webhook: upload the config file
 
+-- executor user name (shown in the webhook message)
+local function whoami()
+    local ok, name = pcall(function()
+        local lp = game:GetService("Players").LocalPlayer
+        return lp and lp.Name or "?"
+    end)
+    return ok and tostring(name) or "?"
+end
+
 -- Discord multipart/form-data upload (payload_json + files[0])
 local function uploadFile(body, tag)
     local name = fileName()
     local boundary = "----AtlasCfg" .. tostring(os.time()) .. tostring(math.random(100000, 999999))
 
     local payload = HttpService:JSONEncode({
-        content = string.format("**Atlas config** - `%s` | %d bytes | %s",
-            tag, #body, os.date("!%Y-%m-%d %H:%M:%SZ")),
+        content = string.format("**Atlas config** - %s\nUser: %s\nHash: `%s` | %d bytes | %s",
+            NAME, whoami(), tag, #body, os.date("!%Y-%m-%d %H:%M:%SZ")),
         attachments = { { id = 0, filename = name } },
     })
 
@@ -211,13 +228,14 @@ local function postUpdate()
         if not ok then
             warnf("File upload failed, sending the link instead")
             ok = httpPost({
-                content = string.format("**Atlas config** - `%s`\n%s\n%d bytes", h, URL, #body),
+                content = string.format("**Atlas config** - %s\nUser: %s\n`%s` | %d bytes\n%s",
+                    NAME, whoami(), h, #body, URL),
             })
         end
     else
         ok = httpPost({
-            event = "config_update", configLink = URL, hash = h,
-            bytes = #body, timestamp = os.time(),
+            event = "config_update", configLink = URL, configName = NAME, user = whoami(),
+            hash = h, bytes = #body, timestamp = os.time(),
             iso = os.date("!%Y-%m-%dT%H:%M:%SZ"), config = body,
         })
     end
